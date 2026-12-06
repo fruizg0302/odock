@@ -1,31 +1,23 @@
 
 import QtQuick
 import Quickshell
-import Quickshell.Hyprland
 import qs.Commons
 import qs.Ui
 
-// Right-click menu for a dock item, anchored above its tile.
+// Right-click menu for a dock item, anchored above its tile (see DockPopup).
 //
-// Dismissal is the shell's own PopupCard scheme: a HyprlandFocusGrab routes
-// input to the menu and the dock while open, so a click anywhere else
-// clears the grab and the menu closes. Because the dock stays inside the
-// grab it keeps its own hover and taps: right-clicking another icon moves
-// the menu there, right-clicking the same icon toggles it, a left click on
-// any icon dismisses it and activates as usual, and hovering another icon
-// dismisses it (Dock.onIconHovered). Every action closes it too — the menu
-// never persists. The dock is held open for as long as the menu is up and
-// released on close so auto-hide resumes.
-PopupWindow {
+// Because the dock stays inside the popup's focus grab it keeps its own hover
+// and taps: right-clicking another icon moves the menu there, right-clicking
+// the same icon toggles it, a left click on any icon dismisses it and
+// activates as usual, and hovering another icon dismisses it
+// (Dock.onIconHovered). Every action closes it too. The dock is held open for
+// as long as the menu is up and released on close so auto-hide resumes.
+DockPopup {
   id: menu
-
-  required property var dock
 
   // Set by openFor(): the item under the pointer and its cell.
   property var item: null
   property var entry: null
-  property var anchorCell: null
-  property bool open: false
 
   // Live windows for the item, snapshotted by reference. windowsFor()
   // allocates a fresh array on every evaluation, and binding rows straight
@@ -56,6 +48,10 @@ PopupWindow {
     && (item.exec !== undefined || item.desktop !== undefined || entry !== null)
 
   readonly property bool isApps: Util.isPlainObject(item) && item.showApps === true
+  readonly property bool isTrash: dock.isTrash(item)
+  readonly property bool isStack: dock.stackDirectory(item) !== ""
+  // Emptying the Trash cannot be undone, so its row asks once more in place.
+  property bool confirmEmpty: false
   readonly property bool isRunningItem: Util.isPlainObject(item) && item.__running === true
 
   function openFor(cell) {
@@ -68,6 +64,7 @@ PopupWindow {
     menu.entry = cell.entry
     menu.anchorCell = cell
     menu.adoptWins(dock.windowsFor(cell.modelData))
+    menu.confirmEmpty = false
     if (menu.open) {
       // Switching icons under an open menu: same surface, new anchor.
       menu.anchor.updateAnchor()
@@ -80,6 +77,7 @@ PopupWindow {
   function close() {
     if (!menu.open) return
     menu.open = false
+    menu.confirmEmpty = false
     menu.dock.menuReleased()
   }
 
@@ -88,6 +86,23 @@ PopupWindow {
   readonly property var rows: {
     if (!open) return []
     var out = []
+    if (confirmEmpty) {
+      out.push({ kind: "note", glyph: "󰀪", dim: true,
+                 label: dock.trashCount === 1 ? "Erase 1 item for good?"
+                                              : "Erase " + dock.trashCount + " items for good?" })
+      out.push({ kind: "sep" })
+      out.push({ kind: "action", glyph: "󰩺", label: "Empty Trash", act: "empty" })
+      out.push({ kind: "action", glyph: "󰜺", label: "Cancel", act: "cancel" })
+      return out
+    }
+    if (isTrash || isStack) {
+      out.push({ kind: "action", glyph: "󰝰", label: isTrash ? "Open" : "Open in Files", act: "launch" })
+      if (isTrash && dock.trashCount > 0)
+        out.push({ kind: "action", glyph: "󰩺", label: "Empty Trash", act: "empty-ask" })
+      out.push({ kind: "sep" })
+      out.push({ kind: "action", glyph: "󰐃", label: "Unpin", act: "unpin" })
+      return out
+    }
     var acts = dock.menuActions(entry)
 
     // The app's own Desktop Actions first — its jump list (a browser's
@@ -124,6 +139,11 @@ PopupWindow {
   }
 
   function run(row) {
+    if (row.kind === "note") return
+    if (row.act === "empty-ask") {
+      menu.confirmEmpty = true
+      return
+    }
     // Snapshot before close() clears the context.
     var theItem = menu.item
     var theEntry = menu.entry
@@ -134,20 +154,24 @@ PopupWindow {
       var acts = menu.dock.menuActions(theEntry)
       if (acts[row.actionIndex]) menu.dock.runDesktopAction(theEntry, acts[row.actionIndex])
     }
+    else if (row.act === "empty") menu.dock.emptyTrash()
     else if (row.act === "launch") menu.dock.launchNewWindow(theItem, theEntry)
     else if (row.act === "expose") menu.dock.openExpose(menu.anchorCell)
     else if (row.act === "pin") menu.dock.requestPin(theItem)
     else if (row.act === "settings") menu.dock.openSettings(menu.anchorCell)
     else if (row.act === "unpin") menu.dock.requestUnpin(theItem)
     else if (row.act === "close-wins") { for (var i = 0; i < theWins.length; i++) theWins[i].close() }
-    else if (row.kind === "window" && theWins[row.winIndex]) theWins[row.winIndex].activate()
+    else if (row.kind === "window" && theWins[row.winIndex]) {
+      var target = theWins[row.winIndex]
+      if (!dock.activateWindows([target], "activate")) target.activate()
+    }
   }
 
-  visible: open
-  color: "transparent"
+  radius: Math.min(dock.cardRadius, Style.cornerRadius)
+  onDismissed: menu.close()
 
   readonly property int pad: Style.spacing.sm
-  readonly property var menuBorder: Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2)))
+  readonly property var menuBorder: borderSpec
 
   FontMetrics {
     id: fm
@@ -164,7 +188,7 @@ PopupWindow {
   readonly property int rowWidth: {
     var w = wins.length > 0 ? Style.space(220) : Style.space(150)
     for (var i = 0; i < rows.length; i++) {
-      if (rows[i].kind !== "action") continue
+      if (rows[i].kind !== "action" && rows[i].kind !== "note") continue
       w = Math.max(w, fm.advanceWidth(String(rows[i].label || "")))
     }
     return Math.min(Math.round(w), Style.space(300)) + glyphColumn + Style.spacing.lg * 2
@@ -172,113 +196,73 @@ PopupWindow {
 
   implicitWidth: Math.round(column.implicitWidth + pad * 2 + Border.left(menuBorder) + Border.right(menuBorder))
   implicitHeight: Math.round(column.implicitHeight + pad * 2 + Border.top(menuBorder) + Border.bottom(menuBorder))
+  // The rows change under an open menu when the Trash asks for confirmation.
+  onImplicitWidthChanged: if (open) anchor.updateAnchor()
 
-  // Outside-click dismissal, exactly as PopupCard does it: while active,
-  // input is routed only to the menu and the dock; a click anywhere else
-  // clears the grab and we close.
-  HyprlandFocusGrab {
-    active: menu.open
-    windows: {
-      var out = [menu]
-      var w = menu.anchorCell ? menu.anchorCell.QsWindow.window : null
-      if (w) out.push(w)
-      return out
-    }
-    onCleared: menu.close()
-  }
+  Column {
+    id: column
+    x: Border.left(menu.menuBorder) + menu.pad
+    y: Border.top(menu.menuBorder) + menu.pad
 
-  // The popup grows inward from a 1×1 anchor point just off the dock card,
-  // centred on the icon — see Dock.popupAnchorPoint.
-  anchor {
-    adjustment: PopupAdjustment.Slide
-    edges: Edges.Top | Edges.Left
-    gravity: menu.dock.popupGravity
-    window: menu.anchorCell ? menu.anchorCell.QsWindow.window : null
+    Repeater {
+      model: menu.rows
 
-    onAnchoring: {
-      var target = menu.anchorCell
-      var window = target ? target.QsWindow.window : null
-      if (!window) return
-      var p = menu.dock.popupAnchorPoint(target, window, menu.implicitWidth, menu.implicitHeight)
-      anchor.rect.x = p.x
-      anchor.rect.y = p.y
-      anchor.rect.width = 1
-      anchor.rect.height = 1
-    }
-  }
+      delegate: Item {
+        id: row
+        required property var modelData
+        required property int index
 
-  BorderSurface {
-    id: card
-    anchors.fill: parent
-    radius: Math.min(menu.dock.cardRadius, Style.cornerRadius)
-    color: Util.alpha(Color.popups.background, 0.97)
-    borderSpec: menu.menuBorder
+        readonly property int rowIndex: index
+        readonly property bool isSep: modelData.kind === "sep"
+        readonly property bool inert: isSep || modelData.kind === "note"
 
-    Column {
-      id: column
-      x: Border.left(menu.menuBorder) + menu.pad
-      y: Border.top(menu.menuBorder) + menu.pad
+        implicitHeight: isSep ? Style.spacing.sm * 2 + 1
+                              : Math.round(Style.font.bodySmall + Style.spacing.md * 2 + Style.spacing.xs * 2)
+        width: menu.rowWidth
 
-      Repeater {
-        model: menu.rows
-
-        delegate: Item {
-          id: row
-          required property var modelData
-          required property int index
-
-          readonly property int rowIndex: index
-          readonly property bool isSep: modelData.kind === "sep"
-
-          implicitHeight: isSep ? Style.spacing.sm * 2 + 1
-                                : Math.round(Style.font.bodySmall + Style.spacing.md * 2 + Style.spacing.xs * 2)
-          width: menu.rowWidth
-
-          Rectangle {
-            visible: row.isSep
-            anchors.verticalCenter: parent.verticalCenter
-            x: Style.spacing.md
-            width: parent.width - Style.spacing.md * 2
-            height: 1
-            color: Util.alpha(Color.popups.text, 0.2)
-          }
-
-          Rectangle {
-            visible: rowHover.hovered && !row.isSep
-            anchors.fill: parent
-            radius: Math.max(2, Math.round(Style.cornerRadius / 2))
-            color: Util.alpha(Color.accent, 0.16)
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            visible: !row.isSep
-            x: Style.spacing.lg
-            anchors.verticalCenter: parent.verticalCenter
-            text: row.modelData.glyph || ""
-            color: rowHover.hovered ? Color.accent : Util.alpha(Color.popups.text, row.modelData.dim ? 0.6 : 1)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            visible: !row.isSep
-            x: Style.spacing.lg + menu.glyphColumn
-            anchors.verticalCenter: parent.verticalCenter
-            text: row.modelData.label || ""
-            color: rowHover.hovered ? Color.accent : Util.alpha(Color.popups.text, row.modelData.dim ? 0.6 : 1)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.bodySmall
-            elide: Text.ElideRight
-            width: menu.rowWidth - x - Style.spacing.lg
-          }
-
-          HoverHandler { id: rowHover; enabled: !row.isSep }
-          TapHandler { enabled: !row.isSep; onTapped: menu.run(row.modelData) }
+        Rectangle {
+          visible: row.isSep
+          anchors.verticalCenter: parent.verticalCenter
+          x: Style.spacing.md
+          width: parent.width - Style.spacing.md * 2
+          height: 1
+          color: Util.alpha(Color.popups.text, 0.2)
         }
+
+        Rectangle {
+          visible: rowHover.hovered && !row.inert
+          anchors.fill: parent
+          radius: Math.max(2, Math.round(Style.cornerRadius / 2))
+          color: Util.alpha(Color.accent, 0.16)
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: !row.isSep
+          x: Style.spacing.lg
+          anchors.verticalCenter: parent.verticalCenter
+          text: row.modelData.glyph || ""
+          color: rowHover.hovered ? Color.accent : Util.alpha(Color.popups.text, row.modelData.dim ? 0.6 : 1)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          visible: !row.isSep
+          x: Style.spacing.lg + menu.glyphColumn
+          anchors.verticalCenter: parent.verticalCenter
+          text: row.modelData.label || ""
+          color: rowHover.hovered ? Color.accent : Util.alpha(Color.popups.text, row.modelData.dim ? 0.6 : 1)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.bodySmall
+          elide: Text.ElideRight
+          width: menu.rowWidth - x - Style.spacing.lg
+        }
+
+        HoverHandler { id: rowHover; enabled: !row.inert }
+        TapHandler { enabled: !row.inert; onTapped: menu.run(row.modelData) }
       }
     }
   }
 }
-

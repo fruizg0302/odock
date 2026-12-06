@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""A folder's newest entries, as JSON, for the dock's folder stacks.
+
+  odock-folder list <directory> [limit]
+"""
+import json
+import os
+import sys
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib  # noqa: E402
+
+ATTRIBUTES = ",".join([
+    "standard::name", "standard::display-name", "standard::type", "standard::icon",
+    "standard::content-type", "standard::is-hidden", "standard::size",
+    "time::changed", "time::modified", "thumbnail::path",
+])
+UNFINISHED = (".crdownload", ".part", ".partial", ".download", ".tmp")
+PREVIEW_MAX_BYTES = 30 * 1024 * 1024
+
+
+def icon_names(info):
+    icon = info.get_icon()
+    return list(icon.get_names()) if isinstance(icon, Gio.ThemedIcon) else []
+
+
+def preview(info, path):
+    thumbnail = info.get_attribute_byte_string("thumbnail::path")
+    if thumbnail:
+        return thumbnail
+    content_type = info.get_content_type() or ""
+    if content_type.startswith("image/") and info.get_size() <= PREVIEW_MAX_BYTES:
+        return path
+    return ""
+
+
+def listing(directory, limit):
+    directory = os.path.abspath(os.path.expanduser(directory))
+    folder = Gio.File.new_for_path(directory)
+    entries = []
+    for info in folder.enumerate_children(ATTRIBUTES, Gio.FileQueryInfoFlags.NONE, None):
+        name = info.get_name()
+        if info.get_is_hidden() or name.lower().endswith(UNFINISHED):
+            continue
+        path = os.path.join(directory, name)
+        added = max(info.get_attribute_uint64("time::changed"),
+                    info.get_attribute_uint64("time::modified"))
+        entries.append((added, {
+            "name": info.get_display_name(),
+            "path": path,
+            "folder": info.get_file_type() == Gio.FileType.DIRECTORY,
+            "icons": icon_names(info),
+            "preview": preview(info, path),
+        }))
+    entries.sort(key=lambda entry: entry[0], reverse=True)
+    return {"total": len(entries), "entries": [entry for _, entry in entries[:limit]]}
+
+
+def main():
+    command, *arguments = sys.argv[1:] or [""]
+    if command == "list" and arguments:
+        limit = int(arguments[1]) if len(arguments) > 1 else 24
+        print(json.dumps(listing(arguments[0], max(1, min(limit, 200)))))
+    else:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (GLib.Error, OSError, ValueError) as error:
+        print("odock folder:", error, file=sys.stderr)
+        sys.exit(1)

@@ -86,11 +86,10 @@ PopupWindow {
   readonly property int contentWidth: Style.space(300)
   readonly property var settingsBorder: Border.surfaceSpec("popups", "border", Color.popups.border, Math.max(1, Style.space(2)))
 
-  implicitWidth: contentWidth + pad * 2 + Border.left(settingsBorder) + Border.right(settingsBorder)
-  // Pinned to the implicit width so a live value label ("42 px") can never
+  // Fixed by contentWidth alone, so a live value label ("42 px") can never
   // reflow the box. The dock window is frozen (resized to the slider's max)
   // while this popup is open, so nothing below ever re-sizes it.
-  width: contentWidth + pad * 2 + Border.left(settingsBorder) + Border.right(settingsBorder)
+  implicitWidth: contentWidth + pad * 2 + Border.left(settingsBorder) + Border.right(settingsBorder)
   implicitHeight: Math.round(column.implicitHeight + pad * 2 + Border.top(settingsBorder) + Border.bottom(settingsBorder))
 
   HyprlandFocusGrab {

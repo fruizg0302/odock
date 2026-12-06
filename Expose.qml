@@ -33,9 +33,14 @@ Item {
     expose.dock.holdForPopup()
   }
 
+  // The window list goes with the grid. A hidden overlay would keep one capture
+  // view per window, and Quickshell asks for those captures again whenever the
+  // outputs change. With the last output gone (a monitor that drops its link
+  // when it sleeps, lid closed) that request has crashed Hyprland 0.56.2.
   function close() {
     if (!expose.open) return
     expose.open = false
+    expose.windows = []
     expose.dock.popupReleased()
   }
 
@@ -205,7 +210,7 @@ Item {
               TapHandler {
                 onTapped: {
                   if (card.modelData.setMinimized) card.modelData.setMinimized(false)
-                  card.modelData.activate()
+                  if (!dock.activateWindows([card.modelData], "activate")) card.modelData.activate()
                   expose.close()
                 }
               }

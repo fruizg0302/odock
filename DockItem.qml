@@ -12,9 +12,8 @@ import qs.Ui
 //  • The cell's position and artwork scale are driven by the root's
 //    continuous magnification (`dock.smoothScale` / `dock.smoothPos`),
 //    which eases each cell toward the lens targets on a 16 ms loop while
-//    the pointer is inside the dock. Positions never change during the
-//    lens — the fishbowl zooms every icon in place over its base centre —
-//    so the row, the card and its border hold perfectly still.
+//    the pointer is inside the dock. Neighbours move outward to leave a gap
+//    between enlarged icons, and the glass wraps the expanded row.
 //    While nothing is magnified the cell follows the same base flow layout
 //    (`dock.cellPos`) a static dock would use.
 //
@@ -43,8 +42,13 @@ Item {
   readonly property var wins: isRule ? [] : dock.windowsFor(modelData)
 
   readonly property bool isApps: Util.isPlainObject(modelData) && modelData.showApps === true
-  readonly property bool isTrash: Util.isPlainObject(modelData) && modelData.trash === true
-  readonly property bool isStatic: isApps || isTrash
+  readonly property bool isTrash: dock.isTrash(modelData)
+  readonly property bool isStack: dock.stackDirectory(modelData) !== ""
+  readonly property bool isStatic: isApps || isTrash || isStack
+  // An item that names its own icon keeps it, the Trash included.
+  readonly property bool hasArtwork: Util.isPlainObject(modelData)
+    && (modelData.icon !== undefined || modelData.desktop !== undefined)
+  readonly property bool takesFiles: !isRule && dock.acceptsFiles(modelData, entry)
 
   // Whether this item's icon is colorized to the theme. Per-item `tint`
   // wins; monochrome forces tinting on, running-section items follow
@@ -61,7 +65,7 @@ Item {
   // on disk to point at.
   readonly property string glyph: {
     if (cell.isApps) return "󰀻"
-    if (cell.isTrash) return "󰋬"
+    if (cell.isTrash && !cell.hasArtwork) return "󰋬"
     return Util.isPlainObject(modelData) && modelData.glyph ? String(modelData.glyph) : ""
   }
 
@@ -164,7 +168,8 @@ Item {
     // back to the plain hover magnify so a dock with magnify off never
     // pulses. The rise is the dash2dock "lift": scaled icons translate out
     // from the dock edge by a fraction of their growth.
-    readonly property real hoverScale: (cell.dock.magnify && iconHover.hovered && !cell.dock.dragging && !cell.dock.fisheyeActive) ? 1.12 : 1.0
+    readonly property real hoverScale: fileDrop.containsDrag ? 1.2
+      : (cell.dock.magnify && iconHover.hovered && !cell.dock.dragging && !cell.dock.fisheyeActive) ? 1.12 : 1.0
     readonly property real fishScale: cell.dock.fisheyeActive || cell.dock.fishSmoothing
       ? (cell.dock.smoothScale(cell.index) || 1.0) : 1.0
     scale: Math.max(cell.dock.fisheyeActive || cell.dock.fishSmoothing
@@ -204,7 +209,7 @@ Item {
     Rectangle {
       anchors.fill: parent
       radius: 12
-      color: Util.alpha(Color.accent, iconHover.hovered ? 0.10 : 0)
+      color: Util.alpha(Color.accent, fileDrop.containsDrag ? 0.28 : iconHover.hovered ? 0.10 : 0)
       Behavior on color { ColorAnimation { duration: 140 } }
     }
 
@@ -276,6 +281,19 @@ Item {
     onCentroidChanged: if (active) cell.dock.updateDrag(cell, centroid.scenePosition.x, centroid.scenePosition.y)
   }
 
+  // Files dragged from a file manager: onto an app to open them with it, onto
+  // the Trash to bin them.
+  DropArea {
+    id: fileDrop
+    anchors.fill: parent
+    enabled: cell.takesFiles
+    keys: ["text/uri-list"]
+    onDropped: function(drop) {
+      if (drop.hasUrls && cell.dock.dropFiles(cell.modelData, cell.entry, drop.urls))
+        drop.accept(cell.isTrash ? Qt.MoveAction : Qt.CopyAction)
+    }
+  }
+
   property bool holdMenu: false   // this press opened the menu
   property bool sweeping: false   // and the pointer has crossed into menu territory
 
@@ -301,15 +319,19 @@ Item {
     Component.onDestruction: if (hovered && cell.dock.hoveredLabel === cell.label) cell.dock.hoveredLabel = ""
   }
 
-  // Click: toggle-minimize. A running and focused app minimizes; a running
-  // but unfocused one focuses its most-recently-used window; not running
-  // launches. This is the dash2dock activate() model.
+  // Click, as on macOS: the app in front stays as it is; a running but
+  // unfocused one comes forward on its most-recently-used window; not
+  // running launches.
   TapHandler {
     enabled: !cell.isRule
     onTapped: {
       if (pinHover.hovered) return
+      if (cell.isStack) {
+        cell.dock.openStack(cell)
+        return
+      }
       // Bounce only when this click actually launches something: a running
-      // app just focuses/minimizes (macOS does not hop those either).
+      // app just comes forward (macOS does not hop those either).
       var launching = !cell.isStatic && cell.wins.length === 0
       cell.dock.activate(cell.modelData, cell.entry)
       if (launching) {
@@ -467,7 +489,7 @@ Item {
   // system-red pill with white digits. It shares the top-right corner with
   // the pin badge, which only exists on hover — so the count yields then.
   Rectangle {
-    readonly property bool shown: !cell.isRule && cell.wins.length > 1 && !pinBadge.shown
+    readonly property bool shown: cell.dock.windowBadge && !cell.isRule && cell.wins.length > 1 && !pinBadge.shown
     visible: opacity > 0
     opacity: shown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 120 } }
