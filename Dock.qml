@@ -272,7 +272,7 @@ Item {
   readonly property bool popupOpen: menuOpen || settingsOpen || exposeOpen || stackOpen
 
   function openMenu(cell) {
-    if (!cell || cell.isRule) return
+    if (!cell || cell.isRule || cell.isMinimized) return
     if (menuOpen && cell.index === menuIndex) {
       contextMenu.close()
       return
@@ -398,7 +398,10 @@ Item {
     expose.openFor(wins, root.itemLabel(cell.modelData, cell.entry), screen)
   }
 
-  function windowsFor(item) { return running.windowsFor(item) }
+  function windowsFor(item) {
+    if (Util.isPlainObject(item) && item.__minimized === true) return item.__window ? [item.__window] : []
+    return running.windowsFor(item)
+  }
 
   // ------------------------------------------------- folders and the Trash
   //
@@ -494,6 +497,63 @@ Item {
     return true
   }
 
+  // Minimized windows, as on macOS: each gets its own tile after the last
+  // spacer, ahead of the folders and the Trash. A window is minimized while it
+  // sits in the stash workspace (bin/odock-stash.py), which also leaves a
+  // snapshot of it in the cache for the tile.
+  readonly property string stashWorkspace: "special:odock-stash"
+  readonly property string minimizedThumbnails: (Quickshell.env("XDG_CACHE_HOME") || (Quickshell.env("HOME") + "/.cache")) + "/odock/minimized/"
+  property int minimizedRevision: 0
+  readonly property var minimizedItems: {
+    var revision = root.minimizedRevision
+    if (!root.flag("minimizedTiles", true)) return []
+    var out = []
+    var tops = Hyprland.toplevels.values || []
+    for (var i = 0; i < tops.length; i++) {
+      var top = tops[i]
+      var workspace = top.workspace
+      if (!workspace || String(workspace.name || "") !== root.stashWorkspace) continue
+      var address = String(top.address || "")
+      if (address && address.indexOf("0x") !== 0) address = "0x" + address
+      if (!/^0x[0-9a-fA-F]+$/.test(address)) continue
+      var appId = top.wayland ? String(top.wayland.appId || "") : ""
+      var entry = appId ? running.entryFor(appId) : null
+      out.push({
+        __minimized: true,
+        address: address,
+        appId: appId,
+        label: String(top.title || (entry && entry.name) || appId),
+        thumbnail: Util.fileUrl(root.minimizedThumbnails + address.toLowerCase().replace(/^0x/, "") + ".png") + "?r=" + revision,
+        __entry: entry,
+        __window: top.wayland || null
+      })
+    }
+    return out
+  }
+
+  // Hyprland reports a window moving between workspaces as an event; the
+  // toplevel's workspace can lag it, so ask again and redraw the tiles.
+  Connections {
+    target: Hyprland
+    function onRawEvent(event) {
+      var name = event ? String(event.name) : ""
+      if (name !== "movewindowv2" && name !== "closewindow") return
+      Hyprland.refreshToplevels()
+      minimizedRefresh.restart()
+    }
+  }
+
+  Timer {
+    id: minimizedRefresh
+    interval: 150
+    onTriggered: root.minimizedRevision++
+  }
+
+  function restoreMinimized(item) {
+    if (!Util.isPlainObject(item) || !item.address) return
+    Quickshell.execDetached(["python3", root.helperPath("odock-stash.py"), "activate", String(item.address)])
+  }
+
   // Running apps that are not pinned join the end of the apps, as on macOS.
   // Without a spacer to mark that end they trail the dock behind a rule.
   readonly property var displayItems: {
@@ -508,6 +568,17 @@ Item {
           out.push({ __divider: true })
           out = out.concat(ex)
         }
+      }
+    }
+    var minimized = root.minimizedItems
+    if (minimized.length > 0) {
+      var end = lastSpacerIndex(out)
+      if (end >= 0) {
+        out = out.slice(0, end + 1).concat(minimized, out.slice(end + 1))
+      } else {
+        if (!(out.length > 0 && Util.isPlainObject(out[out.length - 1]) && out[out.length - 1].__divider === true))
+          out.push({ __divider: true })
+        out = out.concat(minimized)
       }
     }
     return out
@@ -1369,6 +1440,7 @@ Item {
 
   function desktopEntry(item) {
     if (!Util.isPlainObject(item)) return null
+    if (item.__minimized === true) return item.__entry || null
     var want = String(item.desktop || "").replace(/\.desktop$/, "")
     if (!want) return null
     var values = (DesktopEntries.applications && DesktopEntries.applications.values) || []
@@ -1433,6 +1505,7 @@ Item {
   function activate(item, entry) {
     if (!Util.isPlainObject(item)) return
 
+    if (item.__minimized === true) { root.restoreMinimized(item); return }
     if (item.showApps === true) { Util.execDetached("omarchy-menu"); return }
     if (root.isTrash(item)) { Util.execDetached("xdg-open trash:///"); return }
 

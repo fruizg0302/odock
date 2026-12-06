@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 STASH = "special:odock-stash"
+THUMBNAILS = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home()/".cache"))) / "odock" / "minimized"
+THUMBNAIL_WIDTH = 480
 
 
 def hypr(*args):
@@ -34,6 +36,33 @@ def move(address, workspace):
          json.dumps(workspace) + ", follow = false })")
 
 
+def thumbnail_path(address):
+    return THUMBNAILS / (address.lower().removeprefix("0x") + ".png")
+
+
+def capture_thumbnail(client):
+    """Snapshot the window while it is still on screen, for its minimized tile.
+
+    The dock shows this file instead of a live capture: a ScreencopyView left
+    pointing at a hidden window has crashed Hyprland when outputs changed.
+    """
+    (x, y), (width, height) = client["at"], client["size"]
+    if width <= 0 or height <= 0:
+        return
+    THUMBNAILS.mkdir(parents=True, exist_ok=True)
+    target = thumbnail_path(client["address"])
+    temporary = target.with_suffix(".tmp.png")
+    scale = min(1.0, THUMBNAIL_WIDTH / width)
+    subprocess.run(["grim", "-g", f"{x},{y} {width}x{height}", "-s", f"{scale:.3f}",
+                    "-l", "1", str(temporary)], check=True, timeout=5,
+                   capture_output=True)
+    temporary.replace(target)
+
+
+def drop_thumbnail(address):
+    thumbnail_path(address).unlink(missing_ok=True)
+
+
 def focus(address):
     hypr("dispatch", "hl.dsp.focus({ window = " + json.dumps("address:" + address) + " })")
 
@@ -46,6 +75,7 @@ def toggle(mode, addresses, clients, active, state):
         if (not c or state[address].get("identity") != identity(c)
                 or c["workspace"]["name"] != STASH):
             del state[address]
+            drop_thumbnail(address)
     candidates = [live[a] for a in addresses if a in live]
     if not candidates:
         return
@@ -56,9 +86,14 @@ def toggle(mode, addresses, clients, active, state):
         state[address] = {"identity": identity(current),
                           "workspace": selector(current["workspace"])}
         try:
+            capture_thumbnail(current)
+        except Exception as error:
+            print("odock stash: no thumbnail:", error, file=sys.stderr)
+        try:
             move(address, STASH)
         except Exception:
             del state[address]
+            drop_thumbnail(address)
             raise
         return
     if mode == "raise":
@@ -70,6 +105,7 @@ def toggle(mode, addresses, clients, active, state):
     if address in state:
         move(address, state[address]["workspace"])
         del state[address]
+        drop_thumbnail(address)
     focus(address)
 
 

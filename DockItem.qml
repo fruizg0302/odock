@@ -36,7 +36,10 @@ Item {
   readonly property bool isRule: isSpacer || isDivider
   // A synthesized running-section item (see RunningModel.extras).
   readonly property bool isRunning: Util.isPlainObject(modelData) && modelData.__running === true
-  readonly property var entry: isRunning ? (modelData.__entry || null) : dock.desktopEntry(modelData)
+  // A minimized window's own tile (see Dock.minimizedItems): its snapshot,
+  // badged with the app's icon.
+  readonly property bool isMinimized: Util.isPlainObject(modelData) && modelData.__minimized === true
+  readonly property var entry: isRunning || isMinimized ? (modelData.__entry || null) : dock.desktopEntry(modelData)
   readonly property string label: dock.itemLabel(modelData, entry)
   // This item's live windows, MRU-first. Empty for launch-only items.
   readonly property var wins: isRule ? [] : dock.windowsFor(modelData)
@@ -244,8 +247,35 @@ Item {
         : cell.glyphSize
     }
 
+    Image {
+      id: minimizedSnapshot
+      visible: cell.isMinimized && status === Image.Ready
+      anchors.centerIn: parent
+      width: art.box
+      height: art.box
+      source: cell.isMinimized ? String(cell.modelData.thumbnail || "") : ""
+      sourceSize.width: cell.dock.slot * 2
+      fillMode: Image.PreserveAspectFit
+      asynchronous: true
+      cache: false
+      smooth: true
+      mipmap: true
+    }
+
     TintedIcon {
-      visible: cell.glyph === ""
+      visible: cell.isMinimized
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      width: Math.round(art.box * (minimizedSnapshot.visible ? 0.42 : 1))
+      height: width
+      source: cell.isMinimized ? cell.dock.itemIcon(cell.modelData, cell.entry) : ""
+      sourceOversample: cell.dock.slot
+      tinted: cell.tinted
+      ink: iconHover.hovered ? Color.accent : cell.dock.glyphColor
+    }
+
+    TintedIcon {
+      visible: cell.glyph === "" && !cell.isMinimized
       anchors.centerIn: parent
       width: art.box
       height: art.box
@@ -268,7 +298,7 @@ Item {
   // noAnimation mode.
   DragHandler {
     id: dragHandler
-    enabled: !cell.isDivider && !cell.sweeping
+    enabled: !cell.isDivider && !cell.isMinimized && !cell.sweeping
     target: null
     xAxis.enabled: !(cell.holdMenu && cell.dock.vertical)
     yAxis.enabled: !(cell.holdMenu && !cell.dock.vertical)
@@ -471,7 +501,7 @@ Item {
     readonly property bool focused: cell.dock.hasActiveWindow(cell.modelData)
     readonly property int along: line ? Math.round(cell.dock.slot * 0.38) : 4
     readonly property int across: line ? 2 : 4
-    visible: !cell.isRule && cell.dock.runningIndicator !== "none" && cell.wins.length > 0
+    visible: !cell.isRule && !cell.isMinimized && cell.dock.runningIndicator !== "none" && cell.wins.length > 0
     x: cell.dock.vertical
       ? (cell.dock.edge === "left" ? 2 : parent.width - width - 2)
       : Math.round((parent.width - width) / 2)
@@ -489,7 +519,7 @@ Item {
   // system-red pill with white digits. It shares the top-right corner with
   // the pin badge, which only exists on hover — so the count yields then.
   Rectangle {
-    readonly property bool shown: cell.dock.windowBadge && !cell.isRule && cell.wins.length > 1 && !pinBadge.shown
+    readonly property bool shown: cell.dock.windowBadge && !cell.isRule && !cell.isMinimized && cell.wins.length > 1 && !pinBadge.shown
     visible: opacity > 0
     opacity: shown ? 1 : 0
     Behavior on opacity { NumberAnimation { duration: 120 } }

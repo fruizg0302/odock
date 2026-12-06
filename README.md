@@ -113,6 +113,7 @@ Settings on the plugin entry:
 | `showWhenEmpty` | Keep the card up on empty workspaces |
 | `runningIndicator` | `"dot"` (default), `"line"`, or `"none"` |
 | `showRunning` | The running-apps section (default true) |
+| `minimizedTiles` | Each window minimized with `bin/odock-stash.py` gets its own tile after the last spacer: a snapshot taken as it was minimized (`grim`, cached in `~/.cache/odock/minimized`), badged with the app icon; a click brings it back (default true) |
 | `labels` | Label pill beside the hovered item (default true) |
 | `tintIcons`, `tintRunning`, `monochrome` | Icon colorization (defaults false / true / false) |
 | `glyphColor` | `"accent"` or the default text color |
