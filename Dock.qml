@@ -1741,8 +1741,22 @@ Item {
       readonly property bool shown: !root.autohide || pinnedOpen
         || (root.revealed && (root.targetScreen === "" || root.targetScreen === screenName))
 
+      // Quickshell drops a margin change made between `visible` turning true
+      // and the surface's first configure, and never sends it again: the
+      // dock then stays parked off-screen. So the window is shown only once
+      // its slide has settled, and the slide jumps instead of animating
+      // until then.
+      readonly property bool wanted: root.active && root.fullscreenScreens.indexOf(screenName) < 0
+      property bool settled: false
+      onWantedChanged: if (!wanted) settled = false
+      Timer {
+        interval: 60
+        running: dockWindow.wanted && !dockWindow.settled
+        onTriggered: dockWindow.settled = true
+      }
+
       screen: modelData
-      visible: root.active && root.fullscreenScreens.indexOf(screenName) < 0
+      visible: wanted && settled
       color: "transparent"
       exclusionMode: root.flag("reserveSpace", false) && !root.autohide
         ? ExclusionMode.Ignore : ExclusionMode.Normal
@@ -1795,6 +1809,7 @@ Item {
       // 0 = docked, 1 = parked off-screen.
       property real slide: dockWindow.shown ? 0 : 1
       Behavior on slide {
+        enabled: dockWindow.settled
         NumberAnimation { duration: 190; easing.type: Easing.OutCubic }
       }
 
