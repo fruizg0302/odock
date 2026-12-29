@@ -7,8 +7,8 @@ import qs.Ui
 
 // A folder stack, the macOS Dock's grid view: a click on an item that carries
 // `"stack": "<directory>"` opens the folder's newest entries above its icon
-// (see DockPopup), and a click on one opens it. The footer opens the folder
-// itself.
+// (see DockPopup), a click on one opens it, and dragging one out hands the file
+// to whatever it is dropped on. The footer opens the folder itself.
 //
 // The listing comes from bin/odock-folder, which takes about a tenth of a
 // second, so it is fetched when the pointer reaches the icon rather than on
@@ -89,6 +89,19 @@ DockPopup {
     if (entry && entry.path) Quickshell.execDetached(["xdg-open", String(entry.path)])
   }
 
+  function carry(entry, picture) {
+    if (!entry || !entry.path) return
+    carrier.Drag.mimeData = { "text/uri-list": Util.fileUrl(entry.path) + "\r\n" }
+    carrier.Drag.imageSource = picture
+    carrier.Drag.active = true
+  }
+
+  // Wherever it was dropped, the file may have left the folder.
+  function carried() {
+    stack.listedAt = 0
+    if (stack.open) stack.fetch(stack.directory)
+  }
+
   function adopt(directory, raw) {
     var list = []
     var total = 0
@@ -144,6 +157,23 @@ DockPopup {
   implicitHeight: Math.round(Math.ceil(entries.length / columns) * tileHeight + footerHeight + Style.spacing.sm + insetY)
   onImplicitWidthChanged: if (open) anchor.updateAnchor()
 
+  // Outside the grid, so a fresh listing that replaces the tiles cannot take
+  // the drag down with the tile it came from.
+  Item {
+    id: carrier
+    Drag.dragType: Drag.Automatic
+    Drag.supportedActions: Qt.CopyAction | Qt.MoveAction | Qt.LinkAction
+    Drag.onDragFinished: stack.carried()
+  }
+
+  // The grid steps aside once a dragged entry leaves it, so it never covers
+  // the window the file is meant for.
+  DropArea {
+    anchors.fill: parent
+    enabled: carrier.Drag.active
+    onExited: stack.close()
+  }
+
   Grid {
     id: grid
     x: Math.round((parent.width - width) / 2)
@@ -158,6 +188,7 @@ DockPopup {
         required property var modelData
 
         readonly property string previewPath: String(modelData.preview || "")
+        property var picture: null
 
         width: stack.tileWidth
         height: stack.tileHeight
@@ -204,7 +235,20 @@ DockPopup {
         }
 
         HoverHandler { id: tileHover; cursorShape: Qt.PointingHandCursor }
-        TapHandler { onTapped: stack.openEntry(tile.modelData) }
+        TapHandler {
+          onTapped: stack.openEntry(tile.modelData)
+          onPressedChanged: if (pressed)
+            art.grabToImage(function(grabbed) { tile.picture = grabbed }, Qt.size(stack.artSize, stack.artSize))
+        }
+        // Not a DragHandler: the drop swallows the button release, so its
+        // exclusive grab would outlive the drag and eat the next click.
+        PointHandler {
+          readonly property bool pulled: active && Math.max(
+            Math.abs(point.scenePosition.x - point.scenePressPosition.x),
+            Math.abs(point.scenePosition.y - point.scenePressPosition.y)) > Application.styleHints.startDragDistance
+          onPulledChanged: if (pulled)
+            stack.carry(tile.modelData, tile.picture ? tile.picture.url : "")
+        }
       }
     }
   }
